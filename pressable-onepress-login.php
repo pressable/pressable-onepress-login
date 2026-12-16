@@ -10,7 +10,7 @@ Plugin Name: Pressable OnePress Login
 Plugin URI: https://my.pressable.com
 Description: Pressable OnePress Login for the MyPressable Control Panel.
 Author: Pressable
-Version: 1.4.0
+Version: 1.4.1
 Author URI: https://my.pressable.com/
 License: GPL2
 */

@@ -3,44 +3,81 @@
  * Pressable_OnePress_Login_Plugin class
  */
 final class Pressable_OnePress_Login_Plugin {
-	/** Constructor for the class */
+	/** Constructor for the class. Registers hooks only; every eligibility decision is deferred. */
 	public function __construct() {
-		/** Load after plugins have loaded - https://developer.wordpress.org/reference/hooks/plugins_loaded/ */
-		if ( $this->is_ready_to_handle_mpcp_login_request() ) {
-			// Whitelist MPCP hostname for redirecting on errors.
-			add_filter( 'allowed_redirect_hosts', array( $this, 'allowed_redirect_hosts' ) );
-
-			// Handle login request.
-			add_action( 'plugins_loaded', array( $this, 'handle_server_login_request' ) );
-		}
+		// https://developer.wordpress.org/reference/hooks/plugins_loaded/
+		add_action( 'plugins_loaded', array( $this, 'handle_server_login_request' ) );
 
 		// Display OnePress error messages on the login page.
 		add_filter( 'login_message', array( $this, 'display_onepress_error' ) );
 	}
 
-	/** Function for handling an incoming login request */
+	/**
+	 * Decide whether this request is a OnePress login, then handle it.
+	 * Registers allowed_redirect_hosts only once the request carries a parseable token.
+	 */
 	public function handle_server_login_request() {
+		// The eligibility check reads $GLOBALS['pagenow'], which wp-settings.php does not create
+		// until it requires wp-includes/vars.php. A network-activated plugin on a multisite is
+		// included BEFORE that line, so checking at construction time read an undefined global:
+		// a PHP warning on every request, and a check that could never pass, which left OnePress
+		// login silently dead on those installs. Per-site activation happens after vars.php, which
+		// is why single sites never saw it. Deciding here, on plugins_loaded, is after vars.php in
+		// every supported WordPress version. Do not move this back into the constructor, and do not
+		// paper over it with a null-coalesce on $pagenow -- that hides the dead login rather than
+		// fixing it.
+		if ( ! $this->is_ready_to_handle_mpcp_login_request() ) {
+			return;
+		}
+
 		// Get the Auth Token from the request.
-		// Inbound URL Example: https://pressable.com/wp-login.php?mpcp_token=MS0wZWQ.
 		$base64_token = $_REQUEST['mpcp_token'];
 
-		// Base64 Decode the provided token.
+		// A query parameter need not be a string: `?mpcp_token[]=x` makes this an array, and passing
+		// an array to base64_decode() is a TypeError on PHP 8 -- an uncaught fatal on the login page,
+		// for an unauthenticated request anyone can send. MPCP encodes
+		// "<wp_user_id>-<64 hex chars>-<site_id>-<md5 of the user agent>", which is at most about 160
+		// base64 bytes even with implausibly large ids, so 512 leaves roughly 3x headroom while still
+		// bounding what an unauthenticated caller can hand to the parsing below.
+		if ( ! is_string( $base64_token ) || 512 < strlen( $base64_token ) ) {
+			return;
+		}
+
+		// Base64 Decode the provided token. Without the $strict argument this always returns a string.
 		$token_details = base64_decode( $base64_token );
 
-		// Get reference to user_id, token and site_id.
-		list( $user_id, $token, $site_id, $user_agent ) = explode( '-', $token_details );
+		// Get reference to user_id, token and site_id. Fewer than four fields cannot be a token this
+		// plugin is able to validate, so bail before destructuring rather than emit an undefined-key
+		// warning per missing field. Extra fields are tolerated: list() drops them, exactly as released
+		// 1.4.0 did, so a token that version accepted is not newly rejected here.
+		$token_parts = explode( '-', $token_details );
+
+		if ( 4 > count( $token_parts ) ) {
+			return;
+		}
+
+		list( $user_id, $token, $site_id, $user_agent ) = $token_parts;
+
+		// Whitelist MPCP hostname for redirecting on errors. Registered once the envelope has the right
+		// shape, which is what the error redirects below need; the token itself is not validated until
+		// further down, so this says nothing about the request being genuine.
+		add_filter( 'allowed_redirect_hosts', array( $this, 'allowed_redirect_hosts' ) );
 
 		// Reference to the WP User.
 		$user = new WP_User( $user_id );
 
-		// Reference the stored user meta value.
+		// Reference the stored user meta value. The token is consumed further down, only once it has
+		// been proven valid: deleting it here, as the plugin used to, let any unauthenticated request
+		// naming a user id destroy that user's pending token and break their genuine OnePress click.
 		$user_meta_value = get_user_meta( $user->ID, 'mpcp_auth_token', true );
 
-		// Remove the stored token details from the user meta.
-		delete_user_meta( $user->ID, 'mpcp_auth_token' );
-
-		// Verify token is set on user.
-		if ( empty( $user_meta_value ) ) {
+		// Verify token is set on user, and that it is the record MPCP writes. A partial or non-array
+		// record would otherwise reach the offset reads below as a warning per field, and a
+		// non-numeric exp compares as a string in PHP 8, which would read as "never expired".
+		if ( empty( $user_meta_value )
+			|| ! is_array( $user_meta_value )
+			|| ! isset( $user_meta_value['exp'], $user_meta_value['value'] )
+			|| ! is_numeric( $user_meta_value['exp'] ) ) {
 			error_log( sprintf( 'OnePress Login user meta value (mpcp_auth_token) not found for user (%d), please try again.', $user->ID ) );
 
 			$message = 'User not found, please try logging in again.';
@@ -74,9 +111,14 @@ final class Pressable_OnePress_Login_Plugin {
 			exit;
 		}
 
-		// Validate user agent is matching.
-		if ( md5( $_SERVER['HTTP_USER_AGENT'] ) !== $user_agent ) {
-			error_log( sprintf( 'OnePress Login could not validate user agent (%s), please try again.', $_SERVER['HTTP_USER_AGENT'] ) );
+		// Validate user agent is matching. A request can legitimately carry no User-Agent header, and
+		// md5( null ) is deprecated in PHP 8.1+, so coalesce before hashing.
+		$request_user_agent = isset( $_SERVER['HTTP_USER_AGENT'] ) ? $_SERVER['HTTP_USER_AGENT'] : '';
+
+		if ( md5( $request_user_agent ) !== $user_agent ) {
+			// Truncated: the header is unbounded attacker input, and an unbounded value here would put
+			// the log volume this release exists to remove straight back into the site's error log.
+			error_log( sprintf( 'OnePress Login could not validate user agent (%s), please try again.', substr( $request_user_agent, 0, 100 ) ) );
 
 			$message = 'Sorry, we could not validate your request user agent, please try again.';
 
@@ -93,7 +135,31 @@ final class Pressable_OnePress_Login_Plugin {
 
 		// Validate URL token with stored token value.
 		if ( md5( $token ) !== $user_meta_value['value'] ) {
-			error_log( sprintf( 'OnePress Login invalid authentication token provided (%s), please try again.', $token ) );
+			// The supplied token is a credential and never goes in the log: a request can carry a token
+			// that is valid for a different user, and the log is readable to anyone with site access.
+			error_log( 'OnePress Login invalid authentication token provided, please try again.' );
+
+			$message = 'Invalid authentication token provided, please try again.';
+
+			wp_safe_redirect(
+				add_query_arg(
+					'one_click_error',
+					rawurlencode( $message ),
+					$this->filter_redirect_url( $site_id, $user )
+				)
+			);
+
+			exit;
+		}
+
+		// Consume the token, and refuse the login when this request was not the one that removed it: a
+		// false return means the record was already gone, so another request redeemed the same token
+		// first. This is not a full compare-and-delete -- two requests can still both read the record
+		// before either deletes it, which needs an atomic value-qualified delete and is tracked
+		// separately -- but it closes the common race, and refusing is the right failure: a token that
+		// is already spent must not also issue a session.
+		if ( ! delete_user_meta( $user->ID, 'mpcp_auth_token' ) ) {
+			error_log( 'OnePress Login authentication token was already consumed, please try again.' );
 
 			$message = 'Invalid authentication token provided, please try again.';
 
@@ -138,6 +204,12 @@ final class Pressable_OnePress_Login_Plugin {
 		// Apply a new filter to allow adding custom hosts
 		$additional_hosts = apply_filters( 'onepress_login_additional_hosts', $default_additional_hosts );
 
+		// A site's own filter can return anything; array_merge() with a non-array is a TypeError, which
+		// would take down every redirect on the request rather than just this one site's extra hosts.
+		if ( ! is_array( $additional_hosts ) ) {
+			$additional_hosts = $default_additional_hosts;
+		}
+
 		return array_merge( $hosts, $additional_hosts );
 	}
 
@@ -149,7 +221,12 @@ final class Pressable_OnePress_Login_Plugin {
 	 * @return string Login message HTML with error appended if present.
 	 */
 	public function display_onepress_error( $message ) {
-		if ( isset( $_GET['one_click_error'] ) && ! empty( $_GET['one_click_error'] ) ) {
+		// 512 bytes clears the longest message this plugin produces once URL-encoded, while bounding what
+		// an unauthenticated caller can push through rawurldecode() and onto the login page.
+		if ( isset( $_GET['one_click_error'] )
+			&& is_string( $_GET['one_click_error'] )
+			&& '' !== $_GET['one_click_error']
+			&& 512 >= strlen( $_GET['one_click_error'] ) ) {
 			$error = esc_html( rawurldecode( $_GET['one_click_error'] ) );
 			$message .= '<div id="login_error"><strong>OnePress Login:</strong> ' . $error . '</div>';
 		}
@@ -187,6 +264,14 @@ final class Pressable_OnePress_Login_Plugin {
 	private function filter_redirect_url( $site_id, $user ) {
 		$default_redirect_url = wp_login_url();
 
-		return apply_filters( 'onepress_login_custom_redirect_url', $default_redirect_url, $site_id, $user );
+		$redirect_url = apply_filters( 'onepress_login_custom_redirect_url', $default_redirect_url, $site_id, $user );
+
+		// add_query_arg() treats false as "the current request URI", so a site filter returning false
+		// would bounce the browser back to the token-bearing URL it just failed on, and round again.
+		if ( ! is_string( $redirect_url ) || '' === $redirect_url ) {
+			return $default_redirect_url;
+		}
+
+		return $redirect_url;
 	}
 }

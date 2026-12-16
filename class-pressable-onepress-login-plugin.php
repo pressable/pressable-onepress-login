@@ -31,7 +31,6 @@ final class Pressable_OnePress_Login_Plugin {
 		}
 
 		// Get the Auth Token from the request.
-		// Inbound URL Example: https://pressable.com/wp-login.php?mpcp_token=MS0wZWQ.
 		$base64_token = $_REQUEST['mpcp_token'];
 
 		// A query parameter need not be a string: `?mpcp_token[]=x` makes this an array, and passing
@@ -59,21 +58,26 @@ final class Pressable_OnePress_Login_Plugin {
 
 		list( $user_id, $token, $site_id, $user_agent ) = $token_parts;
 
-		// Whitelist MPCP hostname for redirecting on errors. Registered only once the request is known
-		// to carry a parseable token, so a malformed one cannot widen the hosts core will redirect to.
+		// Whitelist MPCP hostname for redirecting on errors. Registered once the envelope has the right
+		// shape, which is what the error redirects below need; the token itself is not validated until
+		// further down, so this says nothing about the request being genuine.
 		add_filter( 'allowed_redirect_hosts', array( $this, 'allowed_redirect_hosts' ) );
 
 		// Reference to the WP User.
 		$user = new WP_User( $user_id );
 
-		// Reference the stored user meta value.
+		// Reference the stored user meta value. The token is consumed further down, only once it has
+		// been proven valid: deleting it here, as the plugin used to, let any unauthenticated request
+		// naming a user id destroy that user's pending token and break their genuine OnePress click.
 		$user_meta_value = get_user_meta( $user->ID, 'mpcp_auth_token', true );
 
-		// Remove the stored token details from the user meta.
-		delete_user_meta( $user->ID, 'mpcp_auth_token' );
-
-		// Verify token is set on user.
-		if ( empty( $user_meta_value ) ) {
+		// Verify token is set on user, and that it is the record MPCP writes. A partial or non-array
+		// record would otherwise reach the offset reads below as a warning per field, and a
+		// non-numeric exp compares as a string in PHP 8, which would read as "never expired".
+		if ( empty( $user_meta_value )
+			|| ! is_array( $user_meta_value )
+			|| ! isset( $user_meta_value['exp'], $user_meta_value['value'] )
+			|| ! is_numeric( $user_meta_value['exp'] ) ) {
 			error_log( sprintf( 'OnePress Login user meta value (mpcp_auth_token) not found for user (%d), please try again.', $user->ID ) );
 
 			$message = 'User not found, please try logging in again.';
@@ -112,7 +116,9 @@ final class Pressable_OnePress_Login_Plugin {
 		$request_user_agent = isset( $_SERVER['HTTP_USER_AGENT'] ) ? $_SERVER['HTTP_USER_AGENT'] : '';
 
 		if ( md5( $request_user_agent ) !== $user_agent ) {
-			error_log( sprintf( 'OnePress Login could not validate user agent (%s), please try again.', $request_user_agent ) );
+			// Truncated: the header is unbounded attacker input, and an unbounded value here would put
+			// the log volume this release exists to remove straight back into the site's error log.
+			error_log( sprintf( 'OnePress Login could not validate user agent (%s), please try again.', substr( $request_user_agent, 0, 100 ) ) );
 
 			$message = 'Sorry, we could not validate your request user agent, please try again.';
 
@@ -129,7 +135,9 @@ final class Pressable_OnePress_Login_Plugin {
 
 		// Validate URL token with stored token value.
 		if ( md5( $token ) !== $user_meta_value['value'] ) {
-			error_log( sprintf( 'OnePress Login invalid authentication token provided (%s), please try again.', $token ) );
+			// The supplied token is a credential and never goes in the log: a request can carry a token
+			// that is valid for a different user, and the log is readable to anyone with site access.
+			error_log( 'OnePress Login invalid authentication token provided, please try again.' );
 
 			$message = 'Invalid authentication token provided, please try again.';
 
@@ -143,6 +151,11 @@ final class Pressable_OnePress_Login_Plugin {
 
 			exit;
 		}
+
+		// Consume the token. A single redemption is enforced by removing it before the cookie is issued;
+		// two valid requests racing here can still both succeed, which needs an atomic
+		// compare-and-delete and is tracked separately.
+		delete_user_meta( $user->ID, 'mpcp_auth_token' );
 
 		// Set cookie for user.
 		wp_set_auth_cookie( $user->ID );
@@ -174,6 +187,12 @@ final class Pressable_OnePress_Login_Plugin {
 		// Apply a new filter to allow adding custom hosts
 		$additional_hosts = apply_filters( 'onepress_login_additional_hosts', $default_additional_hosts );
 
+		// A site's own filter can return anything; array_merge() with a non-array is a TypeError, which
+		// would take down every redirect on the request rather than just this one site's extra hosts.
+		if ( ! is_array( $additional_hosts ) ) {
+			$additional_hosts = $default_additional_hosts;
+		}
+
 		return array_merge( $hosts, $additional_hosts );
 	}
 
@@ -185,7 +204,12 @@ final class Pressable_OnePress_Login_Plugin {
 	 * @return string Login message HTML with error appended if present.
 	 */
 	public function display_onepress_error( $message ) {
-		if ( isset( $_GET['one_click_error'] ) && is_string( $_GET['one_click_error'] ) && '' !== $_GET['one_click_error'] ) {
+		// 512 bytes clears the longest message this plugin produces once URL-encoded, while bounding what
+		// an unauthenticated caller can push through rawurldecode() and onto the login page.
+		if ( isset( $_GET['one_click_error'] )
+			&& is_string( $_GET['one_click_error'] )
+			&& '' !== $_GET['one_click_error']
+			&& 512 >= strlen( $_GET['one_click_error'] ) ) {
 			$error = esc_html( rawurldecode( $_GET['one_click_error'] ) );
 			$message .= '<div id="login_error"><strong>OnePress Login:</strong> ' . $error . '</div>';
 		}
@@ -223,6 +247,14 @@ final class Pressable_OnePress_Login_Plugin {
 	private function filter_redirect_url( $site_id, $user ) {
 		$default_redirect_url = wp_login_url();
 
-		return apply_filters( 'onepress_login_custom_redirect_url', $default_redirect_url, $site_id, $user );
+		$redirect_url = apply_filters( 'onepress_login_custom_redirect_url', $default_redirect_url, $site_id, $user );
+
+		// add_query_arg() treats false as "the current request URI", so a site filter returning false
+		// would bounce the browser back to the token-bearing URL it just failed on, and round again.
+		if ( ! is_string( $redirect_url ) || '' === $redirect_url ) {
+			return $default_redirect_url;
+		}
+
+		return $redirect_url;
 	}
 }

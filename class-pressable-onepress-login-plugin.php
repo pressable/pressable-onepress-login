@@ -3,16 +3,10 @@
  * Pressable_OnePress_Login_Plugin class
  */
 final class Pressable_OnePress_Login_Plugin {
-	/** Constructor for the class */
+	/** Constructor for the class. Registers hooks only; every eligibility decision is deferred. */
 	public function __construct() {
-		/** Load after plugins have loaded - https://developer.wordpress.org/reference/hooks/plugins_loaded/ */
-		if ( $this->is_ready_to_handle_mpcp_login_request() ) {
-			// Whitelist MPCP hostname for redirecting on errors.
-			add_filter( 'allowed_redirect_hosts', array( $this, 'allowed_redirect_hosts' ) );
-
-			// Handle login request.
-			add_action( 'plugins_loaded', array( $this, 'handle_server_login_request' ) );
-		}
+		// https://developer.wordpress.org/reference/hooks/plugins_loaded/
+		add_action( 'plugins_loaded', array( $this, 'handle_server_login_request' ) );
 
 		// Display OnePress error messages on the login page.
 		add_filter( 'login_message', array( $this, 'display_onepress_error' ) );
@@ -20,6 +14,22 @@ final class Pressable_OnePress_Login_Plugin {
 
 	/** Function for handling an incoming login request */
 	public function handle_server_login_request() {
+		// The eligibility check reads $GLOBALS['pagenow'], which wp-settings.php does not create
+		// until it requires wp-includes/vars.php. A network-activated plugin on a multisite is
+		// included BEFORE that line, so checking at construction time read an undefined global:
+		// a PHP warning on every request, and a check that could never pass, which left OnePress
+		// login silently dead on those installs. Per-site activation happens after vars.php, which
+		// is why single sites never saw it. Deciding here, on plugins_loaded, is after vars.php in
+		// every supported WordPress version. Do not move this back into the constructor, and do not
+		// paper over it with a null-coalesce on $pagenow -- that hides the dead login rather than
+		// fixing it.
+		if ( ! $this->is_ready_to_handle_mpcp_login_request() ) {
+			return;
+		}
+
+		// Whitelist MPCP hostname for redirecting on errors.
+		add_filter( 'allowed_redirect_hosts', array( $this, 'allowed_redirect_hosts' ) );
+
 		// Get the Auth Token from the request.
 		// Inbound URL Example: https://pressable.com/wp-login.php?mpcp_token=MS0wZWQ.
 		$base64_token = $_REQUEST['mpcp_token'];

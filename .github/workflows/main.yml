@@ -22,7 +22,11 @@ jobs:
       - name: Install Ruby
         uses: ruby/setup-ruby@v1
         with:
-          ruby-version: '3.1.3'
+          # Pin the series, not an exact patch. The runner image only builds the newest patch of each
+          # Ruby series, so an exact-patch pin starts 404ing the moment GitHub rolls ubuntu-latest
+          # forward, with no change on our side and no release produced. The 3.1 series is itself
+          # end of life, so this survives a patch roll but not the image dropping 3.1 altogether.
+          ruby-version: '3.1'
           bundler-cache: true
       - name: Build project zip # This would actually build your project, using zip for an example artifact
         run: git archive --format zip --output ${{ env.PROJECT_NAME }}.zip --prefix ${{ env.PROJECT_NAME }}/ main -0 # Build the zip, use the excludes file for zipping.

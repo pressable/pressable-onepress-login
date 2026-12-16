@@ -12,7 +12,10 @@ final class Pressable_OnePress_Login_Plugin {
 		add_filter( 'login_message', array( $this, 'display_onepress_error' ) );
 	}
 
-	/** Function for handling an incoming login request */
+	/**
+	 * Decide whether this request is a OnePress login, then handle it.
+	 * Registers allowed_redirect_hosts only once a request is found eligible.
+	 */
 	public function handle_server_login_request() {
 		// The eligibility check reads $GLOBALS['pagenow'], which wp-settings.php does not create
 		// until it requires wp-includes/vars.php. A network-activated plugin on a multisite is
@@ -37,8 +40,16 @@ final class Pressable_OnePress_Login_Plugin {
 		// Base64 Decode the provided token.
 		$token_details = base64_decode( $base64_token );
 
-		// Get reference to user_id, token and site_id.
-		list( $user_id, $token, $site_id, $user_agent ) = explode( '-', $token_details );
+		// Get reference to user_id, token and site_id. A token MPCP minted always has exactly these
+		// four fields, so anything else is a malformed or hand-crafted request: bail before
+		// destructuring rather than emit an undefined-key warning per field on every such request.
+		$token_parts = explode( '-', (string) $token_details );
+
+		if ( 4 !== count( $token_parts ) ) {
+			return;
+		}
+
+		list( $user_id, $token, $site_id, $user_agent ) = $token_parts;
 
 		// Reference to the WP User.
 		$user = new WP_User( $user_id );
@@ -84,9 +95,12 @@ final class Pressable_OnePress_Login_Plugin {
 			exit;
 		}
 
-		// Validate user agent is matching.
-		if ( md5( $_SERVER['HTTP_USER_AGENT'] ) !== $user_agent ) {
-			error_log( sprintf( 'OnePress Login could not validate user agent (%s), please try again.', $_SERVER['HTTP_USER_AGENT'] ) );
+		// Validate user agent is matching. A request can legitimately carry no User-Agent header, and
+		// md5( null ) is deprecated in PHP 8.1+, so coalesce before hashing.
+		$request_user_agent = isset( $_SERVER['HTTP_USER_AGENT'] ) ? $_SERVER['HTTP_USER_AGENT'] : '';
+
+		if ( md5( $request_user_agent ) !== $user_agent ) {
+			error_log( sprintf( 'OnePress Login could not validate user agent (%s), please try again.', $request_user_agent ) );
 
 			$message = 'Sorry, we could not validate your request user agent, please try again.';
 

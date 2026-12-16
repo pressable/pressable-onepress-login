@@ -14,7 +14,7 @@ final class Pressable_OnePress_Login_Plugin {
 
 	/**
 	 * Decide whether this request is a OnePress login, then handle it.
-	 * Registers allowed_redirect_hosts only once a request is found eligible.
+	 * Registers allowed_redirect_hosts only once the request carries a parseable token.
 	 */
 	public function handle_server_login_request() {
 		// The eligibility check reads $GLOBALS['pagenow'], which wp-settings.php does not create
@@ -30,26 +30,36 @@ final class Pressable_OnePress_Login_Plugin {
 			return;
 		}
 
-		// Whitelist MPCP hostname for redirecting on errors.
-		add_filter( 'allowed_redirect_hosts', array( $this, 'allowed_redirect_hosts' ) );
-
 		// Get the Auth Token from the request.
 		// Inbound URL Example: https://pressable.com/wp-login.php?mpcp_token=MS0wZWQ.
 		$base64_token = $_REQUEST['mpcp_token'];
 
-		// Base64 Decode the provided token.
+		// A query parameter need not be a string: `?mpcp_token[]=x` makes this an array, and passing
+		// an array to base64_decode() is a TypeError on PHP 8 -- an uncaught fatal on the login page,
+		// for an unauthenticated request anyone can send. 512 bytes is roughly three times the
+		// longest token MPCP mints, and bounding the length here keeps the parsing below cheap.
+		if ( ! is_string( $base64_token ) || 512 < strlen( $base64_token ) ) {
+			return;
+		}
+
+		// Base64 Decode the provided token. Without the $strict argument this always returns a string.
 		$token_details = base64_decode( $base64_token );
 
-		// Get reference to user_id, token and site_id. A token MPCP minted always has exactly these
-		// four fields, so anything else is a malformed or hand-crafted request: bail before
-		// destructuring rather than emit an undefined-key warning per field on every such request.
-		$token_parts = explode( '-', (string) $token_details );
+		// Get reference to user_id, token and site_id. Fewer than four fields cannot be a token this
+		// plugin is able to validate, so bail before destructuring rather than emit an undefined-key
+		// warning per missing field. Extra fields are left to the validation below, which is what the
+		// code before this check did with them.
+		$token_parts = explode( '-', $token_details );
 
-		if ( 4 !== count( $token_parts ) ) {
+		if ( 4 > count( $token_parts ) ) {
 			return;
 		}
 
 		list( $user_id, $token, $site_id, $user_agent ) = $token_parts;
+
+		// Whitelist MPCP hostname for redirecting on errors. Registered only once the request is known
+		// to carry a parseable token, so a malformed one cannot widen the hosts core will redirect to.
+		add_filter( 'allowed_redirect_hosts', array( $this, 'allowed_redirect_hosts' ) );
 
 		// Reference to the WP User.
 		$user = new WP_User( $user_id );
@@ -173,7 +183,7 @@ final class Pressable_OnePress_Login_Plugin {
 	 * @return string Login message HTML with error appended if present.
 	 */
 	public function display_onepress_error( $message ) {
-		if ( isset( $_GET['one_click_error'] ) && ! empty( $_GET['one_click_error'] ) ) {
+		if ( isset( $_GET['one_click_error'] ) && is_string( $_GET['one_click_error'] ) && '' !== $_GET['one_click_error'] ) {
 			$error = esc_html( rawurldecode( $_GET['one_click_error'] ) );
 			$message .= '<div id="login_error"><strong>OnePress Login:</strong> ' . $error . '</div>';
 		}

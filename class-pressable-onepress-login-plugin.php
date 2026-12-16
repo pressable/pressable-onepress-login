@@ -36,8 +36,10 @@ final class Pressable_OnePress_Login_Plugin {
 
 		// A query parameter need not be a string: `?mpcp_token[]=x` makes this an array, and passing
 		// an array to base64_decode() is a TypeError on PHP 8 -- an uncaught fatal on the login page,
-		// for an unauthenticated request anyone can send. 512 bytes is roughly three times the
-		// longest token MPCP mints, and bounding the length here keeps the parsing below cheap.
+		// for an unauthenticated request anyone can send. MPCP encodes
+		// "<wp_user_id>-<64 hex chars>-<site_id>-<md5 of the user agent>", which is at most about 160
+		// base64 bytes even with implausibly large ids, so 512 leaves roughly 3x headroom while still
+		// bounding what an unauthenticated caller can hand to the parsing below.
 		if ( ! is_string( $base64_token ) || 512 < strlen( $base64_token ) ) {
 			return;
 		}
@@ -47,8 +49,8 @@ final class Pressable_OnePress_Login_Plugin {
 
 		// Get reference to user_id, token and site_id. Fewer than four fields cannot be a token this
 		// plugin is able to validate, so bail before destructuring rather than emit an undefined-key
-		// warning per missing field. Extra fields are left to the validation below, which is what the
-		// code before this check did with them.
+		// warning per missing field. Extra fields are tolerated: list() drops them, exactly as released
+		// 1.4.0 did, so a token that version accepted is not newly rejected here.
 		$token_parts = explode( '-', $token_details );
 
 		if ( 4 > count( $token_parts ) ) {

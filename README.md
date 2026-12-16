@@ -62,8 +62,15 @@ phpcs --standard=WordPress <php-file>.php`
 ```
 
 * Sample test localhost URL
+
+The `mpcp_token` value is minted by MPCP and cannot be hand-written: it is the base64 of
+`<wp_user_id>-<token>-<site_id>-<md5 of the requesting user agent>`, and the plugin checks the token
+against the `mpcp_auth_token` user meta MPCP wrote, its expiry, and the user agent of the request.
+A value that is not all four fields is ignored without an error, so the URL below illustrates the
+shape of the request only -- use a token from a real OnePress click to exercise the login.
+
 ```
-http://localhost:8888/wordpress/wp-login.php?mpcp_token=MS0wZWQ1MzZlYjNlY2ZhMWJiNmQ0MmQwY2MxYTdkYTFkNmRlNjNiOTkyNTU5NzYzZDRhYjM4NWI5ZTE2ZmU5MWUw
+http://localhost:8888/wordpress/wp-login.php?mpcp_token=<token minted by MPCP>
 ```
 
 ## Customizing Redirects in Pressable OnePress Log In Plugin

@@ -152,10 +152,27 @@ final class Pressable_OnePress_Login_Plugin {
 			exit;
 		}
 
-		// Consume the token. A single redemption is enforced by removing it before the cookie is issued;
-		// two valid requests racing here can still both succeed, which needs an atomic
-		// compare-and-delete and is tracked separately.
-		delete_user_meta( $user->ID, 'mpcp_auth_token' );
+		// Consume the token, and refuse the login when this request was not the one that removed it: a
+		// false return means the record was already gone, so another request redeemed the same token
+		// first. This is not a full compare-and-delete -- two requests can still both read the record
+		// before either deletes it, which needs an atomic value-qualified delete and is tracked
+		// separately -- but it closes the common race, and refusing is the right failure: a token that
+		// is already spent must not also issue a session.
+		if ( ! delete_user_meta( $user->ID, 'mpcp_auth_token' ) ) {
+			error_log( 'OnePress Login authentication token was already consumed, please try again.' );
+
+			$message = 'Invalid authentication token provided, please try again.';
+
+			wp_safe_redirect(
+				add_query_arg(
+					'one_click_error',
+					rawurlencode( $message ),
+					$this->filter_redirect_url( $site_id, $user )
+				)
+			);
+
+			exit;
+		}
 
 		// Set cookie for user.
 		wp_set_auth_cookie( $user->ID );

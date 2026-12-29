@@ -2,11 +2,15 @@
     "require-dev": {
         "squizlabs/php_codesniffer": "*",
         "phpcsstandards/phpcsutils": "@alpha",
-        "phpcsstandards/phpcsextra": "@alpha"
+        "phpcsstandards/phpcsextra": "@alpha",
+        "phpunit/phpunit": "^9.6"
     },
     "config": {
         "allow-plugins": {
             "dealerdirect/phpcodesniffer-composer-installer": true
+        },
+        "platform": {
+            "php": "7.4"
         }
     }
 }

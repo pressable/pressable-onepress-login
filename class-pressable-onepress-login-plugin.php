@@ -56,6 +56,12 @@ final class Pressable_OnePress_Login_Plugin {
 			return;
 		}
 
+		// $site_id is MPCP's own site id, not a WordPress blog_id. One MPCP site is one whole WordPress
+		// install, so on multisite it names the network. It is deliberately not compared with
+		// get_current_blog_id(): the token names no blog, so there is nothing to bind to. Accepting a
+		// token at any blog in the network is correct, because users and their sessions are network-wide
+		// and each blog still enforces its own capabilities. The value is only passed to the
+		// onepress_login_custom_redirect_url filter.
 		list( $user_id, $token, $site_id, $user_agent ) = $token_parts;
 
 		// Whitelist MPCP hostname for redirecting on errors. Registered once the envelope has the right
@@ -80,7 +86,8 @@ final class Pressable_OnePress_Login_Plugin {
 			|| ! is_numeric( $user_meta_value['exp'] ) ) {
 			error_log( sprintf( 'OnePress Login user meta value (mpcp_auth_token) not found for user (%d), please try again.', $user->ID ) );
 
-			$message = 'User not found, please try logging in again.';
+			// Usually a token that was already used, so it reads the same as losing the race for one.
+			$message = 'Invalid authentication token provided, please try again.';
 
 			wp_safe_redirect(
 				add_query_arg(
@@ -152,14 +159,8 @@ final class Pressable_OnePress_Login_Plugin {
 			exit;
 		}
 
-		// Consume the token, and refuse the login when this request was not the one that removed it: a
-		// false return means the record was already gone, so another request redeemed the same token
-		// first. This is not a full compare-and-delete -- two requests can still both read the record
-		// before either deletes it, which needs an atomic value-qualified delete and is tracked
-		// separately -- but it closes the common race, and refusing is the right failure: a token that
-		// is already spent must not also issue a session.
-		if ( ! delete_user_meta( $user->ID, 'mpcp_auth_token' ) ) {
-			error_log( 'OnePress Login authentication token was already consumed, please try again.' );
+		if ( ! $this->consume_token( $user->ID, $user_meta_value ) ) {
+			error_log( 'OnePress Login authentication token could not be consumed, please try again.' );
 
 			$message = 'Invalid authentication token provided, please try again.';
 
@@ -187,6 +188,44 @@ final class Pressable_OnePress_Login_Plugin {
 		wp_safe_redirect( $redirect_to );
 
 		exit;
+	}
+
+	/**
+	 * Spend the validated token so that at most one request can log in with it.
+	 *
+	 * One DELETE that matches on the stored value is the whole check: the database lets a single
+	 * request remove the record, and a record MPCP has since replaced with a newer token no longer
+	 * matches, so it survives. delete_user_meta() cannot do this. It selects row ids first and then
+	 * deletes by id, which would remove the newer token, and a site plugin can short-circuit it
+	 * through the delete_user_metadata filter into reporting a delete that never happened.
+	 *
+	 * More than one row is still a single winner: concurrent first-time logins can leave duplicate
+	 * records, MPCP's next update gives them all the same value, and one statement removes them all.
+	 *
+	 * @param int   $user_id WordPress user id.
+	 * @param array $record  The mpcp_auth_token record that was validated.
+	 *
+	 * @return bool True only when this request removed the record. False if it was already gone,
+	 *              was replaced, or the query failed. Callers must refuse the login, not retry.
+	 */
+	private function consume_token( $user_id, $record ) {
+		global $wpdb;
+
+		$deleted = $wpdb->delete(
+			$wpdb->usermeta,
+			array(
+				'user_id'    => $user_id,
+				'meta_key'   => 'mpcp_auth_token',
+				'meta_value' => maybe_serialize( $record ),
+			),
+			array( '%d', '%s', '%s' )
+		);
+
+		// A direct write bypasses the user meta cache. Evict it on failure too: a request that lost
+		// the race may have just cached the record the winner deleted.
+		wp_cache_delete( $user_id, 'user_meta' );
+
+		return is_int( $deleted ) && 0 < $deleted;
 	}
 
 	/**

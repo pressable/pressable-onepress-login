@@ -7,6 +7,7 @@
 /.github export-ignore
 /vendor export-ignore
 /dev export-ignore
+/tests export-ignore
 
 # Files
 /.gitattributes export-ignore
@@ -14,4 +15,5 @@
 /README.md export-ignore
 /composer.json export-ignore
 /composer.lock export-ignore
+/phpunit.xml.dist export-ignore
 /.DS_Store export-ignore

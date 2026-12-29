@@ -7,3 +7,4 @@ vendor/**
 release
 release/**
 .idea/**
+.phpunit.result.cache

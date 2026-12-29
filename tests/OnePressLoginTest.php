@@ -77,6 +77,7 @@ final class OnePressLoginTest extends TestCase {
 
 		$this->assertRefused( 'Invalid authentication token', $this->redeem( 'good' ) );
 		$this->assertNoSession();
+		$this->assertCacheEvicted();
 
 		$GLOBALS['wpdb']->fail_delete = false;
 		$this->assertSame( self::DASHBOARD, $this->redeem( 'good' ) );

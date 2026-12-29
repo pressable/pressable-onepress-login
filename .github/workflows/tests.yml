@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The oldest version readme.txt supports and the newest one Pressable sites run.
+        # The oldest version readme.txt supports, and a current one.
         php: ['7.4', '8.5']
     steps:
       - uses: actions/checkout@v4

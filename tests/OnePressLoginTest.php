@@ -42,7 +42,7 @@ final class OnePressLoginTest extends TestCase {
 		$this->store( 'good' );
 		$this->redeem( 'good' );
 
-		$this->assertRefused( 'User not found', $this->redeem( 'good' ) );
+		$this->assertRefused( 'Invalid authentication token', $this->redeem( 'good' ) );
 		$this->assertCount( 1, $GLOBALS['fake_wp']->cookies );
 	}
 
@@ -77,7 +77,9 @@ final class OnePressLoginTest extends TestCase {
 
 		$this->assertRefused( 'Invalid authentication token', $this->redeem( 'good' ) );
 		$this->assertNoSession();
-		$this->assertCount( 1, $GLOBALS['wpdb']->rows );
+
+		$GLOBALS['wpdb']->fail_delete = false;
+		$this->assertSame( self::DASHBOARD, $this->redeem( 'good' ) );
 	}
 
 	public function test_duplicate_records_are_all_consumed_by_one_login() {
@@ -120,11 +122,11 @@ final class OnePressLoginTest extends TestCase {
 	public function refused_requests() {
 		return array(
 			'expired'               => array( 'Authentication token has expired', array( 'exp' => 1 ), array() ),
-			'non-numeric expiry'    => array( 'User not found', array( 'exp' => 'never' ), array() ),
-			'record without a hash' => array( 'User not found', array( 'value' => null ), array() ),
+			'non-numeric expiry'    => array( 'Invalid authentication token', array( 'exp' => 'never' ), array() ),
+			'record without a hash' => array( 'Invalid authentication token', array( 'value' => null ), array() ),
 			'other user agent'      => array( 'could not validate your request user agent', array(), array( 'user_agent' => 'Other' ) ),
 			'wrong token'           => array( 'Invalid authentication token', array( 'value' => md5( 'other' ) ), array() ),
-			'other user'            => array( 'User not found', array(), array( 'user_id' => 8 ) ),
+			'other user'            => array( 'Invalid authentication token', array(), array( 'user_id' => 8 ) ),
 		);
 	}
 
@@ -174,7 +176,9 @@ final class OnePressLoginTest extends TestCase {
 			'onepress_login_custom_redirect_url',
 			function ( $url, $site_id ) {
 				return 'https://custom.test/' . $site_id;
-			}
+			},
+			10,
+			2
 		);
 
 		$this->assertStringStartsWith( 'https://custom.test/' . self::SITE_ID . '?', $this->redeem( 'good' ) );

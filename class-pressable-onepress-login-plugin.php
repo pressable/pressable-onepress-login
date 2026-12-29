@@ -57,11 +57,11 @@ final class Pressable_OnePress_Login_Plugin {
 		}
 
 		// $site_id is MPCP's own site id, not a WordPress blog_id. One MPCP site is one whole WordPress
-		// install, so on multisite it names the network, and MPCP always sends the login to the site's
-		// primary URL. It is deliberately not compared with get_current_blog_id(): MPCP never picks a
-		// blog, so there is nothing to bind to. Accepting a token at any blog in the network is correct,
-		// because users and their sessions are network-wide and each blog still enforces its own
-		// capabilities. The value is only passed to the onepress_login_custom_redirect_url filter.
+		// install, so on multisite it names the network. It is deliberately not compared with
+		// get_current_blog_id(): the token names no blog, so there is nothing to bind to. Accepting a
+		// token at any blog in the network is correct, because users and their sessions are network-wide
+		// and each blog still enforces its own capabilities. The value is only passed to the
+		// onepress_login_custom_redirect_url filter.
 		list( $user_id, $token, $site_id, $user_agent ) = $token_parts;
 
 		// Whitelist MPCP hostname for redirecting on errors. Registered once the envelope has the right
@@ -86,7 +86,8 @@ final class Pressable_OnePress_Login_Plugin {
 			|| ! is_numeric( $user_meta_value['exp'] ) ) {
 			error_log( sprintf( 'OnePress Login user meta value (mpcp_auth_token) not found for user (%d), please try again.', $user->ID ) );
 
-			$message = 'User not found, please try logging in again.';
+			// Usually a token that was already used, so it reads the same as losing the race for one.
+			$message = 'Invalid authentication token provided, please try again.';
 
 			wp_safe_redirect(
 				add_query_arg(

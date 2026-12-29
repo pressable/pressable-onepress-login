@@ -83,14 +83,14 @@ function add_action( $hook, $callback ) {
 	add_filter( $hook, $callback );
 }
 
-function add_filter( $hook, $callback ) {
-	$GLOBALS['fake_wp']->filters[ $hook ][] = $callback;
+function add_filter( $hook, $callback, $priority = 10, $accepted_args = 1 ) {
+	$GLOBALS['fake_wp']->filters[ $hook ][] = array( $callback, $accepted_args );
 }
 
 function apply_filters( $hook, $value, ...$args ) {
 	$callbacks = isset( $GLOBALS['fake_wp']->filters[ $hook ] ) ? $GLOBALS['fake_wp']->filters[ $hook ] : array();
-	foreach ( $callbacks as $callback ) {
-		$value = call_user_func( $callback, $value, ...$args );
+	foreach ( $callbacks as list( $callback, $accepted_args ) ) {
+		$value = call_user_func_array( $callback, array_slice( array_merge( array( $value ), $args ), 0, $accepted_args ) );
 	}
 	return $value;
 }

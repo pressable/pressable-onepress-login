@@ -84,7 +84,7 @@ final class OnePressLoginTest extends TestCase {
 
 	public function test_duplicate_records_are_all_consumed_by_one_login() {
 		$this->store( 'good' );
-		$this->store( 'good' );
+		$GLOBALS['wpdb']->rows[] = $GLOBALS['wpdb']->rows[0];
 
 		$this->assertSame( self::DASHBOARD, $this->redeem( 'good' ) );
 		$this->assertSame( array(), $GLOBALS['wpdb']->rows );

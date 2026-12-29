@@ -4,7 +4,7 @@ use PHPUnit\Framework\TestCase;
 
 final class OnePressLoginTest extends TestCase {
 	const USER_ID    = 7;
-	const SITE_ID    = 1625195;
+	const SITE_ID    = 123;
 	const USER_AGENT = 'Test Browser';
 	const DASHBOARD  = 'https://example.test/wp-admin/';
 
